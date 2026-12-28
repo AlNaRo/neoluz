@@ -1,0 +1,6 @@
+{"capas":[
+{"nombre":"Base roja","activa":true,"opacidad":1.0,"mezcla":"normal","teclas":null,"efecto":{"tipo":"fijo","color":[255,0,0]}},
+{"nombre":"Onda expansiva","activa":true,"opacidad":1.0,"mezcla":"normal","teclas":null,"efecto":{"tipo":"onda","color":[255,255,255],"velocidad":18.0,"grosor":1.6,"alcance":14.0}},
+{"nombre":"Tecla pulsada","activa":true,"opacidad":1.0,"mezcla":"normal","teclas":null,"efecto":{"tipo":"reactivo","color":[255,255,255],"encendida":0.5,"difuminado":0.8}},
+{"nombre":"WASD","activa":true,"opacidad":1.0,"mezcla":"normal","teclas":["A","D","S","W"],"efecto":{"tipo":"fijo","color":[255,255,255]}}],
+"raton":{"modo":1,"color":[255,0,0],"brillo":4,"velocidad":2,"inverso":false,"igual_que_teclado":true}}

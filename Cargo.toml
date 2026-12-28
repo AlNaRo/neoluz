@@ -1,0 +1,35 @@
+[package]
+name = "neoluz"
+version = "0.9.1"
+edition = "2021"
+build = "build.rs"
+description = "Efectos de luz por capas para el Katboard Neo y el MadMouse Neo"
+license = "MIT"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "clipboard"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+hidapi = { version = "2", default-features = false, features = ["windows-native"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Input",
+  "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Shell",
+  "Win32_System_Registry", "Win32_System_Threading", "Win32_Security",
+  "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemInformation",
+  "Win32_Globalization", "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"]
+
+[profile.release]
+opt-level = 2
+strip = true
