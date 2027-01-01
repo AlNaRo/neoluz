@@ -2,7 +2,7 @@
 
 [Español](README.md)
 
-Layered lighting for the **MadKat Katboard Neo** keyboard and every setting of the **MadMouse Neo** mouse, in a single Windows app.
+Layered lighting for the **MadKat Katboard Neo** keyboard and every setting of the **MadMouse Neo** mouse, in a single app for Windows and Linux.
 
 > **This is not an official MadKat program** and has no connection with the brand. Use it at your own risk.
 
@@ -23,16 +23,44 @@ Layered lighting for the **MadKat Katboard Neo** keyboard and every setting of t
 ![Mouse page](docs/mouse.png)
 
 **App**
-- Keeps running next to the clock when you close the window, and can open with Windows.
+- Keeps running next to the clock when you close the window, and can open when you turn on your PC.
 - In Spanish and English.
 
 ## Getting it
+
+### On Windows
 
 1. Download `neoluz.exe` from the [latest release](../../releases/latest). There's nothing to install.
 2. Open it. If Windows says it doesn't recognize the app, that's because it isn't digitally signed: **More info > Run anyway**.
 3. In the Keyboard tab, click **Connect keyboard**, run the **Memory test** and turn on **Send effects to the keyboard**.
 
-GitHub builds the `.exe` from this code. To check it with [GitHub CLI](https://cli.github.com):
+### On Linux
+
+1. Download `neoluz-linux.tar.gz` from the [latest release](../../releases/latest), extract it and put it where it will stay, for example:
+
+   ```
+   mkdir -p ~/.local/bin && tar -xzf neoluz-linux.tar.gz -C ~/.local/bin neoluz && ~/.local/bin/neoluz
+   ```
+2. In the Keyboard tab, click **Install the service**. Your system asks for your password once.
+3. Carry on as on Windows: **Connect keyboard**, **Memory test** and **Send effects to the keyboard**. In Settings you can add it to the applications menu.
+
+**Who sees your keys on Linux.** Effects that respond to typing need to read the keyboard, and giving your user that permission would give it to all your programs. That's why NeoLuz comes in two parts:
+
+- A small **service**, with its own user, is the only one that reads the keys, computes the effects and paints the lights. It has no internet, can't see your files and can't write to disk. It only runs while NeoLuz is open, and only looks at the keys if an effect uses them.
+- The **window** sends it your layers and never receives what you type. Like any program, it only sees the keys you press while it's in front.
+
+Only the user who installed the service can connect to it. Your other programs could ask it to change the lights or the mouse settings, but not to tell them what you type. In Settings you can check that the keyboard is closed to other programs, and remove the service. Everything it installs is in [`recursos/instalar.sh`](recursos/instalar.sh), and its limits are in [`recursos/neoluz.service`](recursos/neoluz.service).
+
+Linux details:
+- Tested on CachyOS with a real Katboard Neo. It should work the same on other distributions, but nobody has checked yet.
+- It needs systemd, which almost every distribution uses.
+- Effects respond to keys on the Katboard, not on other keyboards.
+- On Wayland it runs through XWayland, which comes with KDE and GNOME. The effect that copies your screen colors only works on X11.
+- On GNOME, the icon next to the clock needs the AppIndicator extension.
+
+### Checking the download
+
+GitHub builds the files from this code. To check them with [GitHub CLI](https://cli.github.com):
 
 ```
 gh attestation verify neoluz.exe --repo AlNaRo/neoluz
@@ -46,7 +74,7 @@ gh attestation verify neoluz.exe --repo AlNaRo/neoluz
 | Katboard Neo, American shape (ANSI) | `1A2C:B820` | Experimental, untested. Choose it in Settings |
 | MadMouse Neo, by cable or receiver | `04F3:026E` · `04F3:026F` | Lighting and battery tested on a real one, by receiver. Everything else sends the same messages as its website |
 
-You need Windows 10 or 11. Bluetooth doesn't work.
+You need Windows 10 or 11, or a 64-bit Linux from 2024 or later. Bluetooth doesn't work.
 
 **The keyboard refreshes about 17 times per second** when it's painted key by key. That's its own limit, measured on video: no app can go faster in that mode.
 
@@ -64,7 +92,7 @@ Settings > **A key doesn't light up**. Click the key and answer about 7 yes-or-n
 
 ## Building it
 
-With [Rust](https://rustup.rs) on Windows:
+With [Rust](https://rustup.rs):
 
 ```
 cargo test
@@ -86,6 +114,8 @@ On Linux, `NEOLUZ_SIMULADO=1 cargo run` opens the window with a pretend keyboard
 | `src/efectos.rs`, `src/patrones.rs` | The effects: time and key presses go in, colors come out |
 | `src/salida.rs` | The thread that computes and sends frames |
 | `src/teclado.rs` | The keyboard drawing, European and American |
+| `src/hid.rs`, `src/entrada.rs`, `src/bandeja.rs`, `src/entorno.rs`, `src/admin.rs` | What differs between Windows and Linux: USB, key presses, tray icon, sound and permissions |
+| `src/servicio.rs`, `src/remoto.rs` | On Linux, the service that sees the keys and how it talks to the window |
 | `src/main.rs`, `src/paginas.rs`, `src/tema.rs` | The window |
 
 ## Thanks to

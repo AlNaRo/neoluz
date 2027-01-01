@@ -46,7 +46,7 @@ pub enum Efecto {
 }
 
 /// Lo que llega de fuera: volumen del sistema (0..1) y miniatura de la pantalla (16 × 5).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Entorno {
     pub volumen: f32,
     pub pantalla: Vec<Color>,

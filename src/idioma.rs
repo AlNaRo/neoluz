@@ -49,7 +49,7 @@ macro_rules! tf {
     ($f:literal $(, $d:expr)* $(,)?) => { $crate::idioma::rellenar($crate::idioma::t($f), &[$(&$d as &dyn std::fmt::Display),*]) };
 }
 
-/// Cambia de idioma. `None` es el de Windows: español si está en español y, si no, inglés.
+/// Cambia de idioma. `None` es el del sistema: español si está en español y, si no, inglés.
 pub fn poner(codigo: Option<&str>) {
     let c = codigo.unwrap_or(if en_espanol() { "es" } else { "en" });
     ELEGIDO.store(IDIOMAS.iter().position(|i| i.0 == c).unwrap_or(1), Relaxed);
@@ -62,7 +62,9 @@ fn en_espanol() -> bool {
 }
 #[cfg(not(windows))]
 fn en_espanol() -> bool {
-    !std::env::var("LANG").is_ok_and(|l| l.starts_with("en"))
+    // La primera que esté puesta es la que manda.
+    let idioma = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|l| !l.is_empty()));
+    idioma.is_some_and(|l| l.starts_with("es"))
 }
 
 #[cfg(test)]

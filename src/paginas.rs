@@ -397,11 +397,9 @@ impl App {
     fn cambiar_forma(&mut self, f: teclado::Forma) {
         self.perfil.forma = f;
         self.guardar();
-        if cfg!(windows) {
-            let abierta = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg(crate::admin::RELEVAR).spawn());
-            if abierta.is_ok() {
-                return;
-            }
+        let abierta = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg(crate::admin::RELEVAR).spawn());
+        if abierta.is_ok() {
+            return;
         }
         self.estado = t("Cierra NeoLuz y vuelve a abrirla para ver el cambio.").into();
     }
@@ -417,18 +415,31 @@ impl App {
                         interruptor(ui, &mut self.perfil.segundo_plano, t("Al cerrar la ventana, seguir junto al reloj"));
                         nota(ui, t("Los efectos siguen. Para cerrarla del todo: clic derecho en el icono > Salir."));
                         let libre = self.permiso.is_none();
-                        let mut inicio = self.con_windows || self.con_admin;
+                        let mut inicio = self.al_encender || self.con_admin;
                         if ui.add_enabled_ui(libre, |ui| interruptor(ui, &mut inicio, t("Abrir NeoLuz al encender el PC"))).inner.changed() {
                             if self.con_admin {
                                 self.pedir_admin(false, &ui.ctx().clone());
                             } else {
-                                match bandeja::iniciar_con_windows(inicio) {
-                                Ok(()) => self.con_windows = inicio,
+                                match bandeja::iniciar_al_encender(inicio) {
+                                Ok(()) => self.al_encender = inicio,
                                 Err(e) => self.estado = tf!("No he podido cambiar el inicio: {}.", e),
                                 }
                             }
                         }
-                        nota(ui, t("Arranca escondida y pone tus efectos sola. Si mueves neoluz.exe a otra carpeta, ábrelo una vez para que se actualice."));
+                        nota(ui, t("Arranca escondida y pone tus efectos sola. Si mueves NeoLuz a otra carpeta, ábrela una vez para que se actualice."));
+                        #[cfg(not(windows))]
+                        {
+                            if escritorio("GNOME") {
+                                nota(ui, t("En GNOME el icono necesita la extensión AppIndicator. Si no lo ves, abre NeoLuz otra vez y volverá la ventana."));
+                            }
+                            let mut menu = bandeja::en_el_menu();
+                            if interruptor(ui, &mut menu, t("Aparecer en el menú de aplicaciones")).changed() {
+                                if let Err(e) = bandeja::poner_en_el_menu(menu) {
+                                    self.estado = tf!("No he podido cambiarlo: {}.", e);
+                                }
+                            }
+                        }
+                        if cfg!(windows) {
                         let mut como = self.con_admin;
                         if ui.add_enabled_ui(libre, |ui| interruptor(ui, &mut como, t("Como administrador y sin preguntar"))).inner.changed() {
                             self.pedir_admin(como, &ui.ctx().clone());
@@ -438,8 +449,18 @@ impl App {
                             self.pedir_admin(true, &ui.ctx().clone());
                         }
                         nota(ui, if self.elevado { t("Ahora mismo va como administrador.") } else { t("Ahora mismo va como programa normal.") });
+                        }
                     });
                     ui.add_space(6.0);
+                    #[cfg(not(windows))]
+                    if !crate::hid::simulado() {
+                        cristal(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.heading(t("Privacidad de las teclas"));
+                            self.zona_servicio(ui, true);
+                        });
+                        ui.add_space(6.0);
+                    }
                     cristal(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.heading(t("Idioma y teclado"));
@@ -459,18 +480,22 @@ impl App {
                                 }
                             }
                         });
-                        nota(ui, t("La europea tiene el Intro alto. La americana es experimental: nadie la ha probado aún. Las letras del dibujo salen de la distribución que tengas puesta en Windows."));
+                        nota(ui, t("La europea tiene el Intro alto. La americana es experimental: nadie la ha probado aún. Las letras del dibujo salen de la distribución que tengas puesta en el sistema."));
                     });
                     ui.add_space(6.0);
-                    cristal(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.heading(t("Aspecto"));
-                        if interruptor(ui, &mut self.perfil.cristal, t("Fondo de cristal de Windows 11")).changed() {
-                            bandeja::cristal(self.ventana, self.perfil.cristal);
-                        }
-                        nota(ui, t("Deja ver difuminado lo que hay detrás. Si se ve raro o va lento, apágalo."));
-                    });
-                    ui.add_space(6.0);
+                    // En Linux, solo KDE sabe difuminar lo que hay detrás.
+                    let kde = escritorio("KDE");
+                    if cfg!(windows) || kde {
+                        cristal(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.heading(t("Aspecto"));
+                            if interruptor(ui, &mut self.perfil.cristal, if kde { t("Fondo de cristal de KDE") } else { t("Fondo de cristal de Windows 11") }).changed() {
+                                bandeja::cristal(self.ventana, self.perfil.cristal);
+                            }
+                            nota(ui, t("Deja ver difuminado lo que hay detrás. Si se ve raro o va lento, apágalo."));
+                        });
+                        ui.add_space(6.0);
+                    }
                     cristal(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.heading(t("Otras cosas"));
@@ -580,6 +605,11 @@ impl App {
             }
         });
     }
+}
+
+/// ¿Es este el escritorio de Linux? En Windows, ninguno.
+fn escritorio(cual: &str) -> bool {
+    cfg!(not(windows)) && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|e| e.contains(cual))
 }
 
 /// Una tecla de cristal con su luz por debajo.

@@ -1,0 +1,9 @@
+# NeoLuz: solo su servicio (usuario "neoluz") puede usar las luces del Katboard Neo y el
+# MadMouse Neo, y leer las teclas que se pulsan en el Katboard. Tus otros programas, no.
+
+# Teclado (1a2c:b820) y ratón (04f3:026e por cable, 04f3:026f con el receptor)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1a2c", ATTRS{idProduct}=="b820", GROUP="neoluz", MODE="0660"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="04f3", ATTRS{idProduct}=="026e|026f", GROUP="neoluz", MODE="0660"
+
+# Las teclas del Katboard, para los efectos que responden a ellas. Solo lectura.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="1a2c", ATTRS{idProduct}=="b820", GROUP="neoluz", MODE="0640"

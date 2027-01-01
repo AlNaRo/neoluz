@@ -14,7 +14,11 @@ mod paginas;
 mod patrones;
 mod perfil;
 mod raton;
+#[cfg(not(windows))]
+mod remoto;
 mod salida;
+#[cfg(not(windows))]
+mod servicio;
 mod teclado;
 mod tema;
 
@@ -58,9 +62,14 @@ struct App {
     /// Pulsar y soltar de todas las teclas, para macros y combinaciones.
     crudas: Receiver<(u16, bool, f64)>,
     bandeja: Receiver<bandeja::Pedido>,
-    /// Identificador de la ventana en Windows.
+    /// Identificador de la ventana en el sistema, para el fondo de cristal.
     ventana: isize,
-    con_windows: bool,
+    /// Se abre sola al iniciar sesión.
+    al_encender: bool,
+    /// Si está instalado el servicio de Linux, y si guarda bien las teclas.
+    acceso: hid::Acceso,
+    /// La ventana está delante: solo entonces se miran las teclas en Linux.
+    delante: Arc<AtomicBool>,
     /// Se abre con Windows como administrador, y esa copia no es igual que este programa.
     con_admin: bool,
     anticuada: bool,
@@ -164,15 +173,19 @@ impl App {
         let (perfil, error) = Perfil::cargar();
         idioma::poner(perfil.idioma.as_deref());
         teclado::poner_forma(perfil.forma);
-        let motor = Arc::new(Motor::new(perfil.capas.clone(), perfil.leds.clone()));
-        motor.escena.lock().unwrap().suave = perfil.suave;
+        let motor = Arc::new(Motor::new(perfil.capas.clone(), perfil.leds.clone(), entorno::Lector::arrancar()));
+        {
+            let mut e = motor.escena.lock().unwrap();
+            e.suave = perfil.suave;
+            e.al_cerrar = perfil.al_cerrar.clone().unwrap_or_default();
+        }
         let (tx, nuevas) = std::sync::mpsc::channel();
         let (ctx, m) = (cc.egui_ctx.clone(), motor.clone());
         let (tx_cruda, crudas) = std::sync::mpsc::channel();
         let oyendo = Arc::new(AtomicBool::new(false));
         let oye = oyendo.clone();
         let bajadas = std::cell::RefCell::new(std::collections::HashSet::new());
-        entrada::escuchar(move |e| {
+        let al_pulsar = move |e: entrada::Evento| {
             // Al dejar una tecla apretada Windows la repite: solo interesa cuando cambia.
             let cambia = if e.pulsada { bajadas.borrow_mut().insert(e.scan) } else { bajadas.borrow_mut().remove(&e.scan) };
             let oye = oye.load(Relaxed);
@@ -183,23 +196,32 @@ impl App {
                 let _ = tx.send(i);
                 ctx.request_repaint();
             }
-        });
+        };
+        let delante = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        entrada::escuchar(al_pulsar);
+        // En Linux, las teclas de verdad solo las ve el servicio.
+        #[cfg(not(windows))]
+        entrada::en_la_ventana(al_pulsar, delante.clone());
         let (tx, pedidos) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         bandeja::poner(tx, move || ctx.request_repaint());
         let ventana = identificador(cc);
         bandeja::cristal(ventana, perfil.cristal);
         bandeja::vigilar(ventana);
-        if bandeja::con_windows() {
+        if bandeja::al_encender() {
             // Por si el programa ha cambiado de carpeta.
-            let _ = bandeja::iniciar_con_windows(true);
+            let _ = bandeja::iniciar_al_encender(true);
         }
-        let salida = Salida::arrancar(motor.clone());
+        #[cfg(not(windows))]
+        if bandeja::en_el_menu() {
+            let _ = bandeja::poner_en_el_menu(true);
+        }
+        let ctx = cc.egui_ctx.clone();
+        let (salida, ordenes, avisos) = aparatos(motor.clone(), move || ctx.request_repaint());
         if perfil.directo {
             salida.mandar(salida::Orden::Pintar(perfil.envio, Dibujo::Efectos));
         }
-        let ctx = cc.egui_ctx.clone();
-        let (ordenes, avisos) = hid::arrancar(move || ctx.request_repaint());
         let _ = ordenes.send(Orden::Buscar);
 
         App {
@@ -223,7 +245,9 @@ impl App {
             crudas,
             bandeja: pedidos,
             ventana,
-            con_windows: bandeja::con_windows(),
+            al_encender: bandeja::al_encender(),
+            acceso: hid::Acceso::SinMirar,
+            delante,
             con_admin: admin::activo(),
             anticuada: admin::anticuada(),
             elevado: admin::elevado(),
@@ -551,8 +575,9 @@ impl App {
         }
         while let Ok(a) = self.avisos.try_recv() {
             match a {
-                Aviso::Dispositivos { lista, raton, estado } => {
+                Aviso::Dispositivos { lista, raton, estado, acceso } => {
                     self.lista = lista;
+                    self.acceso = acceso;
                     self.raton = raton;
                     self.estado_raton = estado;
                 }
@@ -577,9 +602,10 @@ impl App {
         e.capas.clone_from(&self.perfil.capas);
         e.leds.clone_from(&self.perfil.leds);
         e.suave = self.perfil.suave;
+        e.al_cerrar = self.perfil.al_cerrar.clone().unwrap_or_default();
     }
 
-    /// Pide permiso en un hilo aparte: mientras Windows pregunta, la ventana no se congela.
+    /// Pide permiso en un hilo aparte: mientras el sistema pregunta, la ventana no se congela.
     fn pedir_admin(&mut self, si: bool, ctx: &egui::Context) {
         self.guardar();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -589,7 +615,7 @@ impl App {
             ctx.request_repaint();
         });
         self.permiso = Some(rx);
-        self.estado = t("Windows te va a pedir permiso…").into();
+        self.estado = t("El sistema te va a pedir permiso…").into();
     }
 
     fn respuesta_admin(&mut self) {
@@ -597,8 +623,14 @@ impl App {
         self.permiso = None;
         self.con_admin = admin::activo();
         self.anticuada = admin::anticuada();
-        self.con_windows = bandeja::con_windows();
+        self.al_encender = bandeja::al_encender();
+        if r.is_ok() && cfg!(not(windows)) {
+            self.salida.mandar(salida::Orden::Conectar);
+            let _ = self.ordenes.send(Orden::Buscar);
+        }
         self.estado = match r {
+            Ok(()) if cfg!(not(windows)) && si => t("Servicio instalado.").into(),
+            Ok(()) if cfg!(not(windows)) => t("Servicio quitado.").into(),
             Ok(()) if si => t("Listo: se abrirá como administrador sin preguntar.").into(),
             Ok(()) => t("Quitado: ya no se abre al encender el PC. Esta ventana sigue hasta que la cierres.").into(),
             Err(e) => tf!("No he podido cambiarlo: {}.", e),
@@ -865,6 +897,8 @@ impl App {
         let (texto, color) = match &estado {
             Estado::Desconectado => (t("Sin conectar. Los efectos solo se ven aquí.").into(), TENUE),
             Estado::Listo => (t("Conectado: habla el protocolo que esperaba.").into(), VERDE),
+            // En Linux el servicio no cuenta a cuántos va: variaría al escribir.
+            Estado::EnDirecto if self.salida.medida().fps == 0.0 => (t("Enviando los efectos al teclado.").into(), VERDE),
             Estado::EnDirecto => (tf!("Enviando los efectos al teclado a {} fps.", self.salida.medida().fps.round()), VERDE),
             Estado::Probando => (t("Probando las luces.").into(), ACENTO),
             Estado::Calibrando(_) => (t("Calibrando.").into(), ACENTO),
@@ -876,9 +910,12 @@ impl App {
             ui.label(RichText::new(texto).color(color));
         });
         ui.horizontal_wrapped(|ui| match estado {
+            // Sin servicio no hay a qué conectarse: debajo sale el botón para instalarlo.
+            Estado::Desconectado | Estado::Error(_) if matches!(self.acceso, hid::Acceso::FaltaServicio | hid::Acceso::Anticuado) => {}
             Estado::Desconectado | Estado::Error(_) => {
                 if ui.add(boton_principal(t("Conectar teclado"))).on_hover_text(t("Primero le hace una consulta de solo lectura. Si no contesta como esperamos, no le envía nada más.")).clicked() {
                     self.salida.mandar(salida::Orden::Conectar);
+                    let _ = self.ordenes.send(Orden::Buscar);
                 }
             }
             _ => {
@@ -890,6 +927,43 @@ impl App {
                     if ui.add(boton_principal(t("Prueba de memoria"))).on_hover_text(t("Comprueba que enviar efectos no desgasta el teclado.")).clicked() {
                         self.probar_memoria();
                     }
+                }
+            }
+        });
+        self.zona_servicio(ui, false);
+    }
+
+    /// El servicio de Linux: instalarlo si falta y, en Ajustes, comprobar que guarda las teclas.
+    fn zona_servicio(&mut self, ui: &mut egui::Ui, todo: bool) {
+        use hid::Acceso as A;
+        let (texto, boton) = match self.acceso {
+            A::SinMirar => (t("Enchufa el Katboard para comprobar quién puede leer sus teclas."), None),
+            A::FaltaServicio => (t("Linux no deja que un programa normal use el teclado por USB. NeoLuz instala un servicio pequeño que es el único que puede hacerlo: lee las teclas, calcula los efectos y pinta las luces. No tiene internet ni acceso a tus archivos, y ni esta ventana ni tus otros programas reciben lo que escribes a través de él. Te pedirá tu contraseña."), Some(t("Instalar el servicio"))),
+            A::Anticuado => (t("El servicio instalado no es el de esta versión de NeoLuz. Te pedirá tu contraseña."), Some(t("Actualizar el servicio"))),
+            A::TeclasAbiertas => (t("Otros programas todavía pueden leer el Katboard. Desenchufa el teclado, vuelve a enchufarlo y pulsa «Comprobar otra vez». Si sigue igual, lo permite otra regla de tu sistema."), None),
+            A::Bien => (t("Comprobado: tus programas no pueden leer el Katboard por USB. Solo puede el servicio de NeoLuz, que no tiene internet ni acceso a tus archivos."), None),
+        };
+        if !todo && matches!(self.acceso, A::Bien | A::SinMirar) || cfg!(windows) {
+            return;
+        }
+        if self.acceso == A::TeclasAbiertas {
+            ui.label(RichText::new(texto).color(ACENTO));
+        } else {
+            nota(ui, texto);
+        }
+        let libre = self.permiso.is_none();
+        ui.horizontal(|ui| match boton {
+            Some(b) => {
+                if ui.add_enabled(libre, boton_principal(b)).clicked() {
+                    self.pedir_admin(true, &ui.ctx().clone());
+                }
+            }
+            None => {
+                if ui.button(t("Comprobar otra vez")).clicked() {
+                    let _ = self.ordenes.send(Orden::Buscar);
+                }
+                if todo && ui.add_enabled(libre, egui::Button::new(t("Quitar el servicio"))).clicked() {
+                    self.pedir_admin(false, &ui.ctx().clone());
                 }
             }
         });
@@ -1015,17 +1089,15 @@ impl App {
     }
 }
 
-/// El número de ventana de Windows, para pedirle el fondo de cristal.
+/// El número que da el sistema a la ventana, para pedirle el fondo de cristal.
 fn identificador(cc: &eframe::CreationContext<'_>) -> isize {
-    #[cfg(windows)]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
-            return h.hwnd.get();
-        }
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        Ok(RawWindowHandle::Xlib(h)) => h.window as isize,
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get() as isize,
+        _ => 0,
     }
-    let _ = cc;
-    0
 }
 
 impl eframe::App for App {
@@ -1068,19 +1140,21 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(V::Visible(false));
             self.pedir_entorno(false);
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.perfil.segundo_plano && !self.saliendo && cfg!(windows) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.perfil.segundo_plano && !self.saliendo {
             self.guardar();
             ctx.send_viewport_cmd(V::CancelClose);
             ctx.send_viewport_cmd(V::Visible(false));
             self.escondida = true;
             self.pedir_entorno(false);
             self.oyendo.store(false, Relaxed);
+            self.delante.store(false, Relaxed);
             self.grabando = false;
             self.capturando = None;
             return;
         }
         // Al irse a otra ventana se deja de grabar: lo que escribas allí no es para la macro.
         let foco = ctx.input(|i| i.focused);
+        self.delante.store(foco && !self.escondida, Relaxed);
         if !foco || self.pagina != Pagina::Raton || self.apartado != Apartado::Macros {
             self.grabando = false;
         }
@@ -1102,8 +1176,6 @@ impl eframe::App for App {
             return;
         }
         let ctx = ui.ctx().clone();
-        #[cfg(not(windows))]
-        self.teclas_de_prueba(&ctx);
         self.recibir();
         self.respuesta_admin();
         self.autoguardar();
@@ -1164,22 +1236,14 @@ impl App {
     }
 }
 
-#[cfg(not(windows))]
-impl App {
-    /// Fuera de Windows no hay lectura global: solo las letras, con la ventana delante.
-    fn teclas_de_prueba(&mut self, ctx: &egui::Context) {
-        let eventos = ctx.input(|i| i.events.clone());
-        for e in eventos {
-            if let egui::Event::Key { key, pressed, repeat: false, .. } = e {
-                if let Some(i) = self.motor.teclas.iter().position(|k| k.id == key.name()) {
-                    self.tecla_cruda(self.motor.teclas[i].scan, pressed, self.ahora());
-                    if pressed {
-                        self.motor.pulsar(i);
-                    }
-                }
-            }
-        }
+/// Quién maneja el teclado y el ratón: este programa o, en Linux, su servicio.
+fn aparatos(motor: Arc<Motor>, despertar: impl Fn() + Send + Sync + 'static) -> (Salida, Sender<Orden>, Receiver<Aviso>) {
+    #[cfg(not(windows))]
+    if !hid::simulado() {
+        return remoto::arrancar(motor, despertar);
     }
+    let (ordenes, avisos) = hid::arrancar(despertar);
+    (Salida::arrancar(motor), ordenes, avisos)
 }
 
 /// Con mayúscula al principio y un solo punto al final.
@@ -1339,6 +1403,9 @@ fn ajustes_efecto(ui: &mut egui::Ui, e: &mut Efecto) {
         }
         Efecto::Pantalla { viveza } => {
             fila(ui, t("Viveza"), |ui| ui.add(Slider::new(viveza, 0.0..=3.0).suffix("×").fixed_decimals(1)));
+            if !entorno::hay_pantalla() {
+                nota(ui, t("Este efecto copia los colores de la pantalla, y Wayland no deja que un programa la mire. En Linux solo funciona en sesiones X11."));
+            }
         }
     }
 }
@@ -1382,12 +1449,16 @@ fn frases_en_listas() -> Vec<&'static str> {
     v.extend(katboard::MODOS.iter().chain(&katboard::COLORES).chain(&mando::BOTONES).chain(&mando::MODIFICADORES));
     v.extend(raton::MODOS.iter().map(|m| m.nombre));
     v.extend(mando::ACCIONES.iter().flat_map(|g| std::iter::once(g.0).chain(g.1.iter().map(|a| a.0))));
-    // De una sola letra son iguales en todas partes, y las que cambian las dice Windows.
+    // De una sola letra son iguales en todas partes, y las que cambian las dice el sistema.
     v.extend(mando::TECLAS.iter().map(|t| t.2).chain(teclado::teclas().iter().map(|k| k.texto)).filter(|n| n.chars().count() > 1));
     v
 }
 
 fn main() -> eframe::Result {
+    #[cfg(not(windows))]
+    if admin::tiene(servicio::SERVICIO) {
+        std::process::exit(servicio::correr());
+    }
     idioma::poner(None);
     if let Some(codigo) = admin::atender() {
         std::process::exit(codigo);
@@ -1396,7 +1467,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let icono = egui::IconData { rgba: include_bytes!("../recursos/icono64.rgba").to_vec(), width: 64, height: 64 };
-    // La biblioteca enseña la ventana sí o sí al dibujar por primera vez. Al arrancar con Windows
+    // La biblioteca enseña la ventana sí o sí al dibujar por primera vez. Al arrancar sola
     // nace fuera de la pantalla y sin quitarte el foco, y `logic` la esconde en ese mismo dibujo.
     let mut ventana = egui::ViewportBuilder::default();
     if bandeja::arranca_oculta() {
@@ -1407,6 +1478,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1400.0, 780.0])
             .with_min_inner_size([1120.0, 640.0])
             .with_transparent(true)
+            .with_app_id("neoluz")
             .with_icon(icono),
         ..Default::default()
     };

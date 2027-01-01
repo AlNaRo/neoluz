@@ -1,4 +1,5 @@
-//! Abrirse con Windows como administrador sin que pregunte cada vez.
+//! Los permisos. En Linux, instalar el servicio que maneja el teclado y el ratón. En Windows, abrirse
+//! como administrador sin que pregunte cada vez:
 //!
 //! Windows no enseña las teclas a un programa normal mientras hay uno de administrador delante.
 //! Para que los efectos respondan también ahí, NeoLuz tiene que ir igual. Se hace con una tarea
@@ -50,6 +51,9 @@ fn tarea(sid: &str, exe: &str) -> String {
 
 #[cfg(not(windows))]
 mod so {
+    use crate::idioma::t;
+    use std::process::Command;
+
     pub fn elevado() -> bool {
         false
     }
@@ -59,8 +63,41 @@ mod so {
     pub fn anticuada() -> bool {
         false
     }
-    pub fn pedir(_: bool) -> Result<(), String> {
-        Err(crate::idioma::t("solo funciona en Windows").into())
+
+    const REGLA: &str = include_str!("../recursos/70-neoluz.rules");
+    const SERVICIO: &str = include_str!("../recursos/neoluz.service");
+    const PUERTA: &str = include_str!("../recursos/neoluz.socket");
+
+    /// Instala o quita el servicio de Linux. La contraseña la pide el sistema; NeoLuz no la ve.
+    /// El programa viaja abierto, no por su ruta: nadie puede cambiarlo mientras escribes.
+    pub fn pedir(si: bool) -> Result<(), String> {
+        let mut orden = Command::new("pkexec");
+        orden.args(["/bin/sh", "-c"]);
+        if si {
+            let yo = std::fs::File::open("/proc/self/exe").map_err(|e| e.to_string())?;
+            orden.args([include_str!("../recursos/instalar.sh"), "sh", REGLA, SERVICIO, PUERTA]).stdin(yo);
+        } else {
+            orden.args([include_str!("../recursos/quitar.sh"), "sh"]);
+        }
+        match orden.status().map(|s| s.code()) {
+            Ok(Some(0)) => Ok(()),
+            Ok(Some(4)) => Err(t("este Linux no usa systemd, y el servicio lo necesita").into()),
+            Ok(Some(126 | 127)) => Err(t("no se ha dado el permiso").into()),
+            Ok(c) => Err(crate::tf!("Linux ha dado el error {}", c.unwrap_or(-1))),
+            Err(_) => Err(t("falta «pkexec», el programa que pide la contraseña").into()),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn la_regla_nombra_los_aparatos_y_no_los_abre_a_todos() {
+        use crate::{katboard, raton};
+        for n in [katboard::VID, katboard::PID, raton::VID, raton::PID_CABLE, raton::PID_RECEPTOR] {
+            assert!(REGLA.contains(&format!("{n:04x}")), "{n:04x}");
+        }
+        for l in REGLA.lines().filter(|l| l.starts_with("SUBSYSTEM")) {
+            assert!(l.contains("GROUP=\"neoluz\"") && !l.contains("uaccess"), "{l}");
+        }
     }
     pub fn atender() -> Option<i32> {
         None
@@ -185,7 +222,7 @@ mod so {
             return Err(3);
         }
         // Con la tarea sobra el inicio normal: se abriría dos veces.
-        let _ = crate::bandeja::iniciar_con_windows(false);
+        let _ = crate::bandeja::iniciar_al_encender(false);
         Command::new(&copia).arg(RELEVAR).spawn().map(|_| ()).map_err(|_| 4)
     }
 

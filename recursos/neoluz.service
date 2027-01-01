@@ -1,0 +1,54 @@
+# La única parte de NeoLuz que ve las teclas. Arranca al abrir la ventana y termina al cerrarla.
+[Unit]
+Description=Luces de NeoLuz
+Requires=neoluz.socket
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/lib/neoluz/neoluz --servicio
+User=neoluz
+StandardOutput=null
+StandardError=journal
+
+# Sin internet, ni siquiera dentro del propio equipo.
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+IPAddressDeny=any
+
+# Sin tus archivos y sin poder escribir en el disco.
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+LimitFSIZE=0
+LimitCORE=0
+
+# De los aparatos, solo los que le deja 70-neoluz.rules.
+DevicePolicy=closed
+DeviceAllow=char-hidraw rw
+DeviceAllow=char-input r
+
+# Sin permisos especiales ni manera de conseguirlos.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryDenyWriteExecute=yes
+MemoryMax=128M
+MemorySwapMax=0
+TasksMax=32
+UMask=0077
+LockPersonality=yes
+PrivateIPC=yes
+PrivateUsers=no
+ProcSubset=pid
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes

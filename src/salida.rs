@@ -4,11 +4,11 @@ use crate::efectos::{self, Capa, Color, Pulsacion};
 use crate::entorno::Lector;
 use crate::katboard::{self, Envio, Fabrica, Leds, Mensaje, LEDS};
 use crate::teclado::{self, Tecla};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
 
 /// Lo que comparten la ventana, la lectura de teclas y el envío.
 pub struct Escena {
@@ -18,6 +18,9 @@ pub struct Escena {
     bajadas: HashSet<u16>,
     /// Difuminar el movimiento en lo que se envía al teclado.
     pub suave: bool,
+    /// El efecto de fábrica que se deja puesto al terminar.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub al_cerrar: Fabrica,
 }
 
 pub struct Motor {
@@ -28,12 +31,12 @@ pub struct Motor {
 }
 
 impl Motor {
-    pub fn new(capas: Vec<Capa>, leds: Leds) -> Self {
+    pub fn new(capas: Vec<Capa>, leds: Leds, entorno: Lector) -> Self {
         Motor {
             inicio: Instant::now(),
             teclas: teclado::teclas(),
-            escena: Mutex::new(Escena { capas, leds, pulsaciones: vec![], bajadas: HashSet::new(), suave: true }),
-            entorno: Lector::arrancar(),
+            escena: Mutex::new(Escena { capas, leds, pulsaciones: vec![], bajadas: HashSet::new(), suave: true, al_cerrar: Fabrica::default() }),
+            entorno,
         }
     }
 
@@ -125,7 +128,7 @@ impl Motor {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Estado {
     Desconectado,
     /// Ha contestado a la consulta de lectura.
@@ -137,7 +140,7 @@ pub enum Estado {
 }
 
 /// Qué se está pintando en el teclado.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Dibujo {
     /// Las capas del perfil.
     Efectos,
@@ -154,6 +157,7 @@ pub enum Dibujo {
     Mitades,
 }
 
+#[derive(Serialize, Deserialize)]
 pub enum Orden {
     Conectar,
     Pintar(Envio, Dibujo),
@@ -198,7 +202,7 @@ fn conectar(abrir: &Abrir) -> Result<Box<dyn Cable>, String> {
 }
 
 /// Lo que de verdad se está consiguiendo, medido en marcha.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Medida {
     /// Fotogramas por segundo enviados.
     pub fps: f32,
@@ -392,12 +396,23 @@ impl Salida {
     }
 
     fn con_cable(motor: Arc<Motor>, abrir: Box<Abrir>) -> Self {
+        Self::con(move |rx, e, m| bucle(&motor, rx, &e, &m, &*abrir))
+    }
+
+    /// Con otro que haga el trabajo: en Linux, la ventana se lo encarga al servicio.
+    pub fn con(quien: impl FnOnce(Receiver<Orden>, Arc<Mutex<Estado>>, Arc<Mutex<Medida>>) + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let estado = Arc::new(Mutex::new(Estado::Desconectado));
         let medida = Arc::new(Mutex::new(Medida::default()));
         let (e, m) = (estado.clone(), medida.clone());
-        let hilo = std::thread::spawn(move || bucle(&motor, rx, &e, &m, &*abrir));
+        let hilo = std::thread::spawn(move || quien(rx, e, m));
         Salida { tx, estado, medida, hilo: Some(hilo) }
+    }
+
+    /// Para seguir el estado desde otro hilo.
+    #[cfg(not(windows))]
+    pub fn a_la_vista(&self) -> (Arc<Mutex<Estado>>, Arc<Mutex<Medida>>) {
+        (self.estado.clone(), self.medida.clone())
     }
 
     pub fn mandar(&self, o: Orden) {
@@ -449,7 +464,7 @@ mod tests {
     fn montar(respuesta: Option<Vec<u8>>) -> (Salida, Arc<Mutex<Vec<Mensaje>>>) {
         let visto = Arc::new(Mutex::new(vec![]));
         let v = visto.clone();
-        let motor = Arc::new(Motor::new(Perfil::default().capas, katboard::leds_de_partida()));
+        let motor = Arc::new(Motor::new(Perfil::default().capas, katboard::leds_de_partida(), Lector::arrancar()));
         let abrir = move || Ok(Box::new(Falso { visto: v.clone(), respuesta: respuesta.clone() }) as Box<dyn Cable>);
         (Salida::con_cable(motor, Box::new(abrir)), visto)
     }
@@ -458,10 +473,10 @@ mod tests {
     /// Difuminar no puede cambiar lo que está quieto, y en movimiento reparte la luz.
     #[test]
     fn el_difuminado_respeta_lo_quieto() {
-        let m = Motor::new(Perfil::default().capas, katboard::leds_de_partida());
+        let m = Motor::new(Perfil::default().capas, katboard::leds_de_partida(), Lector::arrancar());
         assert_eq!(m.colores_teclado(), m.colores());
         let onda = Perfil::default().capas.into_iter().filter(|c| c.nombre == "Onda expansiva").collect();
-        let m = Motor::new(onda, katboard::leds_de_partida());
+        let m = Motor::new(onda, katboard::leds_de_partida(), Lector::arrancar());
         m.pulsar(35);
         std::thread::sleep(Duration::from_millis(150));
         let vivas = |c: Vec<Color>| c.iter().filter(|c| c[0] > 12).count();

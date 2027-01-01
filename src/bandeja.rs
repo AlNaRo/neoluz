@@ -1,4 +1,4 @@
-//! Vivir en segundo plano: icono junto al reloj, arranque con Windows, una sola copia
+//! Vivir en segundo plano: icono junto al reloj, arranque al encender el PC, una sola copia
 //! abierta a la vez y el fondo de cristal del sistema.
 
 use std::sync::mpsc::Sender;
@@ -19,21 +19,209 @@ pub fn arranca_oculta() -> bool {
 }
 
 #[cfg(not(windows))]
+pub use so::{en_el_menu, poner_en_el_menu};
+
+#[cfg(not(windows))]
 mod so {
     use super::*;
+    use crate::{idioma::t, perfil};
+    use ksni::{blocking::*, menu::StandardItem, Icon, MenuItem, ToolTip, Tray};
+    use std::{fs, io, io::Read, io::Write, os::unix::net::UnixListener, os::unix::net::UnixStream, path::Path, path::PathBuf, sync::Mutex, time::Duration};
+    use x11rb::{protocol::xproto::*, wrapper::ConnectionExt as _};
+
+    /// Por aquí se hablan las copias de NeoLuz. La carpeta es privada de cada usuario.
+    static PUERTA: Mutex<Option<UnixListener>> = Mutex::new(None);
+    static ICONO: Mutex<Option<Handle<Icono>>> = Mutex::new(None);
+
+    fn puerta() -> Option<PathBuf> {
+        Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("neoluz.sock"))
+    }
+
+    /// Si ya hay una copia abierta, la trae al frente y devuelve `true`.
     pub fn ya_abierta() -> bool {
+        let Some(r) = puerta() else { return false };
+        if let Ok(mut otra) = UnixStream::connect(&r) {
+            let relevar = crate::admin::tiene(crate::admin::RELEVAR);
+            let _ = otra.write_all(if relevar { b"salir" } else if arranca_oculta() { b"nada" } else { b"mostrar" });
+            if !relevar {
+                return true;
+            }
+            // La otra no cuelga nunca: la conexión se corta cuando termina del todo.
+            let _ = otra.shutdown(std::net::Shutdown::Write);
+            let _ = otra.set_read_timeout(Some(Duration::from_secs(10)));
+            if otra.read(&mut [0]).is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
+                return true;
+            }
+        }
+        // Si nadie contesta, es que quedó de un cierre a lo bruto.
+        let _ = fs::remove_file(&r);
+        *PUERTA.lock().unwrap() = UnixListener::bind(&r).ok();
         false
     }
-    pub fn poner(_: Sender<Pedido>, _: impl Fn() + Send + 'static) {}
-    pub fn quitar() {}
-    pub fn con_windows() -> bool {
-        false
+
+    struct Icono(Box<dyn Fn(Pedido) + Send>);
+
+    impl Tray for Icono {
+        fn id(&self) -> String {
+            "neoluz".into()
+        }
+        fn title(&self) -> String {
+            "NeoLuz".into()
+        }
+        fn tool_tip(&self) -> ToolTip {
+            ToolTip { title: "NeoLuz".into(), ..Default::default() }
+        }
+        fn icon_pixmap(&self) -> Vec<Icon> {
+            let argb = include_bytes!("../recursos/icono32.rgba").chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+            vec![Icon { width: 32, height: 32, data: argb }]
+        }
+        fn activate(&mut self, _: i32, _: i32) {
+            (self.0)(Pedido::Mostrar);
+        }
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            let opcion = |texto: &str, p: Pedido| StandardItem { label: texto.into(), activate: Box::new(move |i: &mut Self| (i.0)(p)), ..Default::default() }.into();
+            vec![
+                opcion(t("Abrir NeoLuz"), Pedido::Mostrar),
+                opcion(t("Enviar o parar los efectos"), Pedido::Alternar),
+                MenuItem::Separator,
+                opcion(t("Salir"), Pedido::Salir),
+            ]
+        }
     }
-    pub fn iniciar_con_windows(_: bool) -> Result<(), String> {
-        Err(crate::idioma::t("solo funciona en Windows").into())
+
+    pub fn poner(tx: Sender<Pedido>, despertar: impl Fn() + Send + 'static) {
+        let despertar = std::sync::Arc::new(Mutex::new(despertar));
+        let mandar = {
+            let (tx, despertar) = (tx.clone(), despertar.clone());
+            move |p| {
+                let _ = tx.send(p);
+                (despertar.lock().unwrap())();
+            }
+        };
+        if let Some(puerta) = PUERTA.lock().unwrap().take() {
+            let mandar = mandar.clone();
+            std::thread::spawn(move || {
+                for c in puerta.incoming().flatten() {
+                    let mut c = c;
+                    let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut que = String::new();
+                    let _ = (&mut c).take(16).read_to_string(&mut que);
+                    match que.as_str() {
+                        "mostrar" => mandar(Pedido::Mostrar),
+                        "salir" => {
+                            // Se deja abierta a propósito: así la otra sabe cuándo hemos terminado.
+                            std::mem::forget(c);
+                            mandar(Pedido::Salir);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+        // En un hilo aparte: al iniciar sesión el escritorio puede tardar en contestar.
+        std::thread::spawn(move || {
+            // La bandeja puede aparecer más tarde que nosotros.
+            if let Ok(h) = Icono(Box::new(mandar)).assume_sni_available(true).spawn() {
+                *ICONO.lock().unwrap() = Some(h);
+            }
+        });
     }
-    pub fn cristal(_: isize, _: bool) {}
+
+    pub fn quitar() {
+        if let Some(h) = ICONO.lock().unwrap().take() {
+            h.shutdown().wait();
+        }
+        if let Some(r) = puerta() {
+            let _ = fs::remove_file(r);
+        }
+    }
+
+    fn inicio() -> Option<PathBuf> {
+        Some(perfil::ajustes()?.join("autostart/neoluz.desktop"))
+    }
+
+    fn datos() -> Option<PathBuf> {
+        perfil::carpeta("XDG_DATA_HOME", ".local/share")
+    }
+
+    fn menu() -> Option<PathBuf> {
+        Some(datos()?.join("applications/neoluz.desktop"))
+    }
+
+    /// Un acceso directo de escritorio. La ruta va entre comillas, con lo que pide el formato.
+    pub fn acceso(exe: &str, opcion: &str) -> String {
+        let mut ruta = String::new();
+        for c in exe.chars() {
+            match c {
+                // Una barra para las comillas y otra porque el archivo también las interpreta.
+                '"' | '`' | '$' => ruta.extend(['\\', '\\', c]),
+                '\\' => ruta.push_str("\\\\\\\\"),
+                '%' => ruta.push_str("%%"),
+                c => ruta.push(c),
+            }
+        }
+        format!(
+            "[Desktop Entry]\nType=Application\nName=NeoLuz\nComment=Luces del MadKat Katboard Neo y el MadMouse Neo\nExec=\"{ruta}\"{opcion}\nIcon=neoluz\nCategories=Utility;\nTerminal=false\nStartupWMClass=neoluz\n"
+        )
+    }
+
+    fn escribir(ruta: Option<PathBuf>, si: bool, opcion: &str) -> Result<(), String> {
+        let ruta = ruta.ok_or(t("no encuentro tu carpeta personal"))?;
+        let r = if si { guardar(&ruta, opcion) } else { fs::remove_file(&ruta) };
+        match r {
+            Err(e) if si || e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    fn guardar(ruta: &Path, opcion: &str) -> io::Result<()> {
+        if let Some(d) = datos() {
+            let icono = d.join("icons/hicolor/256x256/apps/neoluz.png");
+            fs::create_dir_all(icono.parent().unwrap())?;
+            fs::write(icono, include_bytes!("../recursos/icono.png"))?;
+        }
+        fs::create_dir_all(ruta.parent().unwrap())?;
+        fs::write(ruta, acceso(&std::env::current_exe()?.to_string_lossy(), opcion))
+    }
+
+    pub fn al_encender() -> bool {
+        inicio().is_some_and(|r| r.exists())
+    }
+    pub fn iniciar_al_encender(si: bool) -> Result<(), String> {
+        escribir(inicio(), si, &format!(" {OCULTA}"))
+    }
+    pub fn en_el_menu() -> bool {
+        menu().is_some_and(|r| r.exists())
+    }
+    pub fn poner_en_el_menu(si: bool) -> Result<(), String> {
+        escribir(menu(), si, "")
+    }
+
+    /// Pide a KDE que difumine lo que hay detrás de la ventana. Los demás escritorios no lo hacen.
+    pub fn cristal(ventana: isize, si: bool) {
+        let pedir = || {
+            let (con, _) = x11rb::connect(None).ok()?;
+            let que = con.intern_atom(false, b"_KDE_NET_WM_BLUR_BEHIND_REGION").ok()?.reply().ok()?.atom;
+            // Una lista de zonas vacía significa toda la ventana.
+            if si {
+                con.change_property32(PropMode::REPLACE, ventana as u32, que, AtomEnum::CARDINAL, &[]).ok()?.check().ok()
+            } else {
+                con.delete_property(ventana as u32, que).ok()?.check().ok()
+            }
+        };
+        if ventana != 0 {
+            pedir();
+        }
+    }
     pub fn vigilar(_: isize) {}
+
+    #[cfg(test)]
+    #[test]
+    fn el_acceso_directo_aguanta_rutas_raras() {
+        let linea = |exe| acceso(exe, " --x").lines().find(|l| l.starts_with("Exec")).unwrap().to_string();
+        assert_eq!(linea("/home/a b/neoluz"), r#"Exec="/home/a b/neoluz" --x"#);
+        assert_eq!(linea("/a$b%c"), r#"Exec="/a\\$b%%c" --x"#);
+    }
 }
 
 #[cfg(windows)]
@@ -237,13 +425,13 @@ mod so {
 
     const CLAVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    pub fn con_windows() -> bool {
+    pub fn al_encender() -> bool {
         let mut n = 0u32;
         unsafe { RegGetValueW(HKEY_CURRENT_USER, ancho(CLAVE).as_ptr(), ancho("NeoLuz").as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut n) == 0 }
     }
 
     /// Se apunta en el inicio del usuario, no del sistema: no hace falta ser administrador.
-    pub fn iniciar_con_windows(si: bool) -> Result<(), String> {
+    pub fn iniciar_al_encender(si: bool) -> Result<(), String> {
         let (clave, valor) = (ancho(CLAVE), ancho("NeoLuz"));
         let r = unsafe {
             if si {

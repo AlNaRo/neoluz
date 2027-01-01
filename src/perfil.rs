@@ -44,7 +44,7 @@ pub struct Perfil {
     /// Cerrar la ventana la esconde junto al reloj.
     #[serde(default = "si")]
     pub segundo_plano: bool,
-    #[serde(default = "si")]
+    #[serde(default = "con_cristal")]
     pub cristal: bool,
     /// Mezclar en cada envío lo que pasa hasta el siguiente refresco, como el cine.
     #[serde(default = "si")]
@@ -61,6 +61,10 @@ fn un_raton() -> Vec<PerfilRaton> {
 }
 fn si() -> bool {
     true
+}
+/// En Linux depende del escritorio, así que se enciende a mano.
+fn con_cristal() -> bool {
+    cfg!(windows)
 }
 
 impl Default for Perfil {
@@ -97,7 +101,7 @@ impl Default for Perfil {
             raton_sel: 0,
             macros: vec![],
             segundo_plano: true,
-            cristal: true,
+            cristal: con_cristal(),
             suave: true,
             idioma: None,
             forma: Forma::Iso,
@@ -109,8 +113,23 @@ impl Default for Perfil {
 pub const MINIMO_CALIBRADO: usize = 40;
 
 fn ruta() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME"))?;
-    Some(PathBuf::from(base).join("NeoLuz").join("perfil.json"))
+    Some(ajustes()?.join("NeoLuz").join("perfil.json"))
+}
+
+/// Donde el sistema quiere que los programas guarden sus ajustes.
+#[cfg(windows)]
+fn ajustes() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+#[cfg(not(windows))]
+pub fn ajustes() -> Option<PathBuf> {
+    carpeta("XDG_CONFIG_HOME", ".config")
+}
+
+/// Una carpeta personal de Linux: la que diga la variable o, si no, la de siempre.
+#[cfg(not(windows))]
+pub fn carpeta(variable: &str, normal: &str) -> Option<PathBuf> {
+    std::env::var_os(variable).map(PathBuf::from).filter(|r| r.is_absolute()).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(normal)))
 }
 
 impl Perfil {

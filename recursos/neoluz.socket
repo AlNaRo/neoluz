@@ -1,0 +1,13 @@
+# El punto de encuentro entre la ventana de NeoLuz y su servicio.
+[Unit]
+Description=Luces de NeoLuz
+
+[Socket]
+ListenStream=/run/neoluz.sock
+# Solo puede conectarse quien lo instaló.
+SocketUser=@USUARIO@
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

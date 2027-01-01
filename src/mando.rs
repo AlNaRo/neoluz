@@ -22,6 +22,13 @@ fn mensaje(orden: u8, sec: u8, tercero: u8, datos: &[u8], relleno: u8) -> Mensaj
     m
 }
 
+/// ¿Es uno de los mensajes que sabe montar este archivo? El servicio de Linux no envía otros.
+#[cfg(not(windows))]
+pub fn permitido(m: &Mensaje) -> bool {
+    let suma = m.iter().enumerate().filter(|(i, _)| *i != 0 && *i != 4).fold(6u8, |s, (_, &v)| s.wrapping_add(v));
+    m[0] == INFORME && m[4] == suma && matches!(m[1], 1..=5 | 7 | 8 | 15..=17)
+}
+
 pub const DPI_MIN: u16 = 200;
 pub const DPI_MAX: u16 = 26_000;
 pub const NIVELES_MAX: usize = 7;
@@ -277,7 +284,7 @@ impl Macro {
 }
 
 /// Lo que cuenta el ratón de sí mismo (informe 4, solo lectura).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EstadoRaton {
     pub nivel: u8,
     pub bateria: u8,

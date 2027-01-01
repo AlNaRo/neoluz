@@ -49,15 +49,63 @@ impl Tecla {
     }
 }
 
-/// En las teclas que escriben, la letra que les da Windows; en las demás, su nombre traducido.
+/// En las teclas que escriben, la letra que les da el sistema; en las demás, su nombre traducido.
 pub fn rotulo(scan: u16, texto: &str) -> String {
     let escribe = matches!(scan, 0x02..=0x0D | 0x10..=0x1B | 0x1E..=0x29 | 0x2B..=0x35 | 0x56);
     escribe.then(|| letra(scan)).flatten().unwrap_or_else(|| if texto.is_empty() { String::new() } else { crate::idioma::t(texto).into() })
 }
 
+/// En Linux se la preguntamos al servidor gráfico, que también contesta en Wayland.
 #[cfg(not(windows))]
-fn letra(_: u16) -> Option<String> {
-    None
+fn letra(scan: u16) -> Option<String> {
+    use std::{cell::RefCell, collections::HashMap, time::Duration, time::Instant};
+    use x11rb::{connection::Connection, protocol::xproto::ConnectionExt, rust_connection::RustConnection};
+    #[derive(Default)]
+    struct Letras {
+        con: Option<RustConnection>,
+        /// Se vuelve a mirar cada 5 segundos, por si cambias de distribución.
+        mirado: Option<Instant>,
+        de: HashMap<u16, String>,
+    }
+    thread_local!(static LETRAS: RefCell<Letras> = RefCell::default());
+
+    fn leer(con: &RustConnection) -> Option<HashMap<u16, String>> {
+        let (min, max) = (con.setup().min_keycode, con.setup().max_keycode);
+        let r = con.get_keyboard_mapping(min, max - min + 1).ok()?.reply().ok()?;
+        let por_tecla = r.keysyms_per_keycode.max(1) as usize;
+        // El número de tecla de X es el de Linux más 8.
+        Some(r.keysyms.chunks(por_tecla).enumerate().filter_map(|(i, s)| Some(((i as u16 + min as u16).checked_sub(8)?, simbolo(s[0])?))).collect())
+    }
+    LETRAS.with_borrow_mut(|l| {
+        if l.mirado.is_none_or(|m| m.elapsed() > Duration::from_secs(5)) {
+            if l.mirado.is_none() {
+                l.con = x11rb::connect(None).ok().map(|c| c.0);
+            }
+            l.mirado = Some(Instant::now());
+            if let Some(m) = l.con.as_ref().and_then(leer) {
+                l.de = m;
+            }
+        }
+        l.de.get(&scan).cloned()
+    })
+}
+
+/// Lo que se lee en una tecla de X11, en mayúscula. Los acentos muertos, como el acento suelto.
+#[cfg(not(windows))]
+fn simbolo(s: u32) -> Option<String> {
+    let c = match s {
+        0xFE50 => '`',
+        0xFE51 => '´',
+        0xFE52 => '^',
+        0xFE53 => '~',
+        0xFE57 => '¨',
+        0xFE58 => '°',
+        0xFE5A => 'ˇ',
+        0xFE5B => '¸',
+        _ => xkeysym::Keysym::new(s).key_char().filter(|c| !c.is_control() && !c.is_whitespace())?,
+    };
+    let mayuscula = c.to_uppercase().to_string();
+    Some(if mayuscula.chars().count() == 1 { mayuscula } else { c.to_string() })
 }
 
 #[cfg(windows)]
