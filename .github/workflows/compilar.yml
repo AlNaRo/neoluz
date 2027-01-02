@@ -61,4 +61,8 @@ jobs:
             neoluz-linux.tar.gz
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" neoluz* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "NeoLuz $GITHUB_REF_NAME"
+          GH_REPO: ${{ github.repository }}
+        # Si la versión ya se ha creado en la web de GitHub, solo se le añaden los archivos.
+        run: |
+          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "NeoLuz $GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" neoluz* --clobber
