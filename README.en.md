@@ -1,8 +1,8 @@
-# NeoLuz
+# NeoLuz: software for the MadKat Katboard Neo keyboard and MadMouse Neo mouse
 
 [Español](README.md)
 
-Layered lighting for the **MadKat Katboard Neo** keyboard and every setting of the **MadMouse Neo** mouse, in a single app for Windows and Linux.
+Free app for Windows and Linux to change the RGB lighting of the **MadKat Katboard Neo** in layers and every setting of the **MadMouse Neo**, without relying on a website.
 
 > **This is not an official MadKat program** and has no connection with the brand. Use it at your own risk.
 

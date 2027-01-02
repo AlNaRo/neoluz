@@ -1,8 +1,8 @@
-# NeoLuz
+# NeoLuz: programa para el teclado MadKat Katboard Neo y el ratón MadMouse Neo
 
 [English](README.en.md)
 
-Luces por capas para el teclado **MadKat Katboard Neo** y todos los ajustes del ratón **MadMouse Neo**, en un solo programa para Windows y Linux.
+App gratis para Windows y Linux con la que cambiar las luces RGB del **MadKat Katboard Neo** por capas y todos los ajustes del **MadMouse Neo**, sin depender de una web.
 
 > **No es un programa oficial de MadKat** ni tiene relación con la marca. Se usa bajo tu responsabilidad.
 
